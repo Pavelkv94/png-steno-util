@@ -5,7 +5,8 @@
   "license": "MIT",
   "scripts": {
     "encode": "node encode.js",
-    "decode": "node decode.js"
+    "decode": "node decode.js",
+    "test": "node --test"
   },
   "dependencies": {
     "pngjs": "^7.0.0",
