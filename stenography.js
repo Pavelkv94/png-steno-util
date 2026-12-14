@@ -84,13 +84,18 @@ module.exports = class Stenography {
    * Открыть существующий файл
    */
   static async openPNG(path) {
-    return new Promise((resolve) => {
-      return fs
-        .createReadStream(path)
-        .pipe(new PNG())
-        .on("parsed", function () {
+    return new Promise((resolve, reject) => {
+      const parser = new PNG();
+
+      parser.on("error", reject).on("parsed", function () {
+        try {
           resolve(new Stenography(this));
-        });
+        } catch (error) {
+          reject(error);
+        }
+      });
+
+      fs.createReadStream(path).on("error", reject).pipe(parser);
     });
   }
 
@@ -163,12 +168,12 @@ module.exports = class Stenography {
    * Сохранение картинки
    */
   async saveToFile(path) {
-    let stream = fs.createWriteStream(path);
+    return new Promise((resolve, reject) => {
+      const stream = fs.createWriteStream(path);
 
-    this.png.pack().pipe(stream);
+      stream.on("error", reject).on("finish", resolve);
 
-    return new Promise((resolve) => {
-      stream.on("finish", resolve);
+      this.png.pack().on("error", reject).pipe(stream);
     });
   }
 
