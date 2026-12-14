@@ -3,10 +3,13 @@
   "version": "1.0.0",
   "description": "Hide text, files or AES-encrypted data in the least significant bits of PNG images",
   "main": "stenography.js",
+  "bin": {
+    "png-steno": "cli.js"
+  },
   "license": "MIT",
   "scripts": {
-    "encode": "node encode.js",
-    "decode": "node decode.js",
+    "encode": "node cli.js encode data/input.png data/output.png --file data/file.txt",
+    "decode": "node cli.js decode data/output.png --out data/result.txt",
     "test": "node --test"
   },
   "dependencies": {
