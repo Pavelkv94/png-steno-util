@@ -1,7 +1,8 @@
 {
   "name": "png-steno",
   "version": "1.0.0",
-  "main": "index.js",
+  "description": "Hide text, files or AES-encrypted data in the least significant bits of PNG images",
+  "main": "stenography.js",
   "license": "MIT",
   "scripts": {
     "encode": "node encode.js",
@@ -9,7 +10,9 @@
     "test": "node --test"
   },
   "dependencies": {
-    "pngjs": "^7.0.0",
-    "zlib": "^1.0.5"
+    "pngjs": "^7.0.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
