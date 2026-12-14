@@ -1,7 +1,21 @@
-const crypto = require('crypto');
-const fs = require("fs")
+const crypto = require("crypto");
+const fs = require("fs");
 const { PNG } = require("pngjs");
 const { gzipSync, gunzipSync } = require("zlib");
+
+/** 4 bytes of payload length + 32 bytes of SHA-256 hash */
+const HEADER_SIZE = 4 + 32;
+/** Every pixel stores 3 bits: one in the LSB of R, G and B */
+const BITS_PER_PIXEL = 3;
+const IV_SIZE = 16;
+
+function pixelsForBytes(byteCount) {
+  return Math.ceil((byteCount * 8) / BITS_PER_PIXEL);
+}
+
+function toBuffer(data) {
+  return typeof data === "string" ? Buffer.from(data, "utf-8") : Buffer.from(data);
+}
 
 module.exports = class Stenography {
   png;
@@ -23,13 +37,13 @@ module.exports = class Stenography {
   }
 
   unmask(pixels) {
-    let bytes = [];
+    const bytes = [];
     let dataBitIndex = 0;
     let currentByte = 0;
 
     for (let i = 0; i < pixels.length; i += 4) {
       for (let j = 0; j < 3; j++) {
-        let bit = pixels[i + j] & 1;
+        const bit = pixels[i + j] & 1;
 
         currentByte = (currentByte << 1) | bit;
         dataBitIndex++;
@@ -45,13 +59,13 @@ module.exports = class Stenography {
   }
 
   mask(pixels, data) {
-    let outputBuffer = Buffer.from(pixels);
+    const outputBuffer = Buffer.from(pixels);
 
     let dataBitIndex = 0;
 
     for (let i = 0; i < outputBuffer.length; i += 4) {
       for (let j = 0; j < 3; j++) {
-        let bit = dataBitIndex < data.length * 8 ? (data[Math.floor(dataBitIndex / 8)] >> (7 - (dataBitIndex % 8))) & 1 : crypto.randomInt(2);
+        const bit = dataBitIndex < data.length * 8 ? (data[Math.floor(dataBitIndex / 8)] >> (7 - (dataBitIndex % 8))) & 1 : crypto.randomInt(2);
 
         outputBuffer[i + j] = (outputBuffer[i + j] & 0xfe) | bit;
         dataBitIndex++;
@@ -62,7 +76,7 @@ module.exports = class Stenography {
   }
 
   clone(buffer = null) {
-    let outputPicture = new PNG({
+    const outputPicture = new PNG({
       width: this.png.width,
       height: this.png.height,
     });
@@ -77,7 +91,7 @@ module.exports = class Stenography {
   }
 
   getAvailableEncodeBytes() {
-    return (Math.floor(this.png.data.length / 4) * 3) / 8;
+    return (Math.floor(this.png.data.length / 4) * BITS_PER_PIXEL) / 8;
   }
 
   /**
@@ -103,29 +117,37 @@ module.exports = class Stenography {
    * Свободное место в хранилище
    */
   getMemorySize() {
-    return this.getAvailableEncodeBytes() - 4 - 32;
+    return this.getAvailableEncodeBytes() - HEADER_SIZE;
   }
 
   /**
    * Раскодировать изображение
    */
   decode(binary = false) {
-    if (this.png.data.length < 96 * 4) {
+    const headerPixels = pixelsForBytes(HEADER_SIZE);
+
+    if (this.png.data.length < headerPixels * 4) {
       throw new Error("Cant decode this container");
     }
 
-    let meta = this.unmask(this.png.data.slice(0, 96 * 4));
+    const meta = this.unmask(this.png.data.subarray(0, headerPixels * 4));
 
-    let length = meta.readUInt32BE();
-    let hash = meta.slice(4, 36);
+    const length = meta.readUInt32BE(0);
+    const hash = meta.subarray(4, HEADER_SIZE);
 
-    let data = this.unmask(this.png.data).slice(36, 36 + length);
+    if (length > this.getMemorySize()) {
+      throw new Error("Cant decode this container");
+    }
+
+    // Only unmask the pixels that actually hold the header and the payload
+    const payloadPixels = pixelsForBytes(HEADER_SIZE + length);
+    const data = this.unmask(this.png.data.subarray(0, payloadPixels * 4)).subarray(HEADER_SIZE, HEADER_SIZE + length);
 
     if (!this.hashData(data).equals(hash)) {
       throw new Error("Cant decode this container");
     }
 
-    let unzippedData = gunzipSync(data);
+    const unzippedData = gunzipSync(data);
 
     return binary ? unzippedData : new TextDecoder().decode(unzippedData);
   }
@@ -134,28 +156,28 @@ module.exports = class Stenography {
    * Закодировать изображение
    */
   encode(data) {
-    let binaryData = typeof data === "string" ? Buffer.from(data, "utf-8") : Buffer.from(data);
+    const binaryData = toBuffer(data);
 
     /**
      * Сжимаем для экономии места
      */
-    let compressedBinaryData = gzipSync(binaryData);
+    const compressedBinaryData = gzipSync(binaryData);
 
     /**
      * Записываем длину данных
      */
-    let length = Buffer.alloc(4);
+    const length = Buffer.alloc(4);
     length.writeUInt32BE(compressedBinaryData.length, 0);
 
     /**
      * Записываем хэш данных
      */
-    let hash = this.hashData(compressedBinaryData);
+    const hash = this.hashData(compressedBinaryData);
 
     /**
      * Собираем все вместе
      */
-    let serializedData = Buffer.concat([length, hash, compressedBinaryData]);
+    const serializedData = Buffer.concat([length, hash, compressedBinaryData]);
 
     if (serializedData.length > this.getAvailableEncodeBytes()) {
       throw new Error("Message is too long");
@@ -181,15 +203,15 @@ module.exports = class Stenography {
    * Закодировать изображение с AES ключом
    */
   encodeWithKey(key, data) {
-    let cryptoKey = this.deriveAESKey(key);
+    const cryptoKey = this.deriveAESKey(key);
 
-    let binaryData = typeof data === "string" ? Buffer.from(data, "utf-8") : Buffer.from(data);
+    const binaryData = toBuffer(data);
 
-    let iv = crypto.randomBytes(16);
-    let cipher = crypto.createCipheriv("aes-256-cbc", cryptoKey, iv);
-    let encryptedData = Buffer.concat([cipher.update(binaryData), cipher.final()]);
+    const iv = crypto.randomBytes(IV_SIZE);
+    const cipher = crypto.createCipheriv("aes-256-cbc", cryptoKey, iv);
+    const encryptedData = Buffer.concat([cipher.update(binaryData), cipher.final()]);
 
-    let finalData = Buffer.concat([iv, encryptedData]);
+    const finalData = Buffer.concat([iv, encryptedData]);
 
     return this.encode(finalData);
   }
@@ -198,15 +220,24 @@ module.exports = class Stenography {
    * Раскодировать изображение с AES ключом
    */
   decodeWithKey(key, binary = false) {
-    let cryptoKey = crypto.createHash("sha256").update(key).digest();
+    const cryptoKey = this.deriveAESKey(key);
 
-    let encodedData = this.decode(true);
+    const encodedData = this.decode(true);
 
-    let iv = encodedData.slice(0, 16);
-    let encryptedData = encodedData.slice(16);
+    if (encodedData.length <= IV_SIZE) {
+      throw new Error("Cant decrypt this container: no encrypted data");
+    }
 
-    let decipher = crypto.createDecipheriv("aes-256-cbc", cryptoKey, iv);
-    let decryptedData = Buffer.concat([decipher.update(encryptedData), decipher.final()]);
+    const iv = encodedData.subarray(0, IV_SIZE);
+    const encryptedData = encodedData.subarray(IV_SIZE);
+
+    let decryptedData;
+    try {
+      const decipher = crypto.createDecipheriv("aes-256-cbc", cryptoKey, iv);
+      decryptedData = Buffer.concat([decipher.update(encryptedData), decipher.final()]);
+    } catch (error) {
+      throw new Error("Cant decrypt this container: wrong key or corrupted data", { cause: error });
+    }
 
     // Возвращаем расшифрованные данные
     return binary ? decryptedData : new TextDecoder().decode(decryptedData);
@@ -216,7 +247,7 @@ module.exports = class Stenography {
    * Закодировать файл внутрь изображения
    */
   encodeFile(fromDataPath) {
-    let dataBuffer = fs.readFileSync(fromDataPath);
+    const dataBuffer = fs.readFileSync(fromDataPath);
 
     return this.encode(dataBuffer);
   }
@@ -225,7 +256,7 @@ module.exports = class Stenography {
    * Раскодировать файл внутри изображения
    */
   decodeFile(toDataPath) {
-    let decode = this.decode(true);
+    const decode = this.decode(true);
 
     fs.writeFileSync(toDataPath, decode);
   }
@@ -234,7 +265,7 @@ module.exports = class Stenography {
    * Закодировать файл внутрь изображения с AES ключом
    */
   encodeFileWithKey(key, fromDataPath) {
-    let dataBuffer = fs.readFileSync(fromDataPath);
+    const dataBuffer = fs.readFileSync(fromDataPath);
 
     return this.encodeWithKey(key, dataBuffer);
   }
@@ -243,7 +274,7 @@ module.exports = class Stenography {
    * Раскодировать файл внутри изображения с AES ключем
    */
   decodeFileWithKey(key, toDataPath) {
-    let decode = this.decodeWithKey(key, true);
+    const decode = this.decodeWithKey(key, true);
 
     fs.writeFileSync(toDataPath, decode);
   }
