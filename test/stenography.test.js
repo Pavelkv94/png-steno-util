@@ -66,6 +66,17 @@ describe("encode / decode", () => {
     assert.throws(() => makeImage().decode(), /Cant decode this container/);
   });
 
+  test("rejects a header whose length exceeds the image capacity", () => {
+    const image = makeImage();
+    const encoded = image.encode("payload");
+    // Overwrite the length field with 0xFFFFFFFF (first 32 data bits = first 11 pixels)
+    for (let bit = 0; bit < 32; bit++) {
+      const index = Math.floor(bit / 3) * 4 + (bit % 3);
+      encoded.png.data[index] |= 1;
+    }
+    assert.throws(() => encoded.decode(), /Cant decode this container/);
+  });
+
   test("throws when the image is too small to hold the header", () => {
     assert.throws(() => makeImage(4, 4).decode(), /Cant decode this container/);
   });
@@ -103,10 +114,18 @@ describe("encodeWithKey / decodeWithKey", () => {
     let result;
     try {
       result = encoded.decodeWithKey("wrong");
-    } catch {
+    } catch (error) {
+      assert.match(error.message, /wrong key or corrupted data/);
       return;
     }
     assert.notEqual(result, "My Message");
+  });
+});
+
+describe("compatibility", () => {
+  test("decodes the sample image produced by the original implementation", async () => {
+    const image = await Stenography.openPNG(path.join(__dirname, "..", "data", "output.png"));
+    assert.deepEqual(image.decode(true), fs.readFileSync(path.join(__dirname, "..", "data", "file.txt")));
   });
 });
 
